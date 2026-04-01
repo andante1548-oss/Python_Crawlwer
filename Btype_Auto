@@ -1,0 +1,132 @@
+import requests
+from bs4 import BeautifulSoup
+import gspread
+from google.oauth2.service_account import Credentials
+import time
+
+# ==========================================
+# 1. 구글 스프레드시트 인증 및 설정
+# ==========================================
+SERVICE_ACCOUNT_FILE = 'wehome-sheets-api-a6f59a5e4620.json'
+SCOPES = [
+    'https://www.googleapis.com/auth/spreadsheets',
+    'https://www.googleapis.com/auth/drive'
+]
+
+credentials = Credentials.from_service_account_file(SERVICE_ACCOUNT_FILE, scopes=SCOPES)
+gc = gspread.authorize(credentials)
+
+SPREADSHEET_URL = 'https://docs.google.com/spreadsheets/d/13JsfwaEnK1cErsfXXpL2BfvbkJgx1zHhrr0sl4nLKGc/edit#gid=1140050856'
+doc = gc.open_by_url(SPREADSHEET_URL)
+sheet = doc.worksheet('b타입 등록 마스터파일') 
+
+# ==========================================
+# 2. 크롤링 기본 설정
+# ==========================================
+base_url = 'https://www.wehome.me/backend/backend/edit_legal_user/'
+headers = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36'
+}
+cookies = {
+    # 'session_id': '여기에_실제_세션_쿠키값을_넣어주세요'
+}
+
+# ==========================================
+# 3. 데이터 처리 함수
+# ==========================================
+def get_value(soup, tag, attr_name, attr_value):
+    """태그 내 value 속성값을 안전하게 가져오는 함수"""
+    element = soup.find(tag, {attr_name: attr_value})
+    return element['value'].strip() if element and element.has_attr('value') else ""
+
+# 모든 행 데이터 가져오기
+all_rows = sheet.get_all_values()
+cells_to_update = []
+
+print("데이터 검사를 시작합니다...")
+
+for i, row in enumerate(all_rows):
+    row_num = i + 1
+    
+    # 1행(헤더) 제외 및 D열(인덱스 3)에 6자리 ID가 있는지 확인
+    if i == 0: continue
+    if len(row) > 3 and row[3].strip().isdigit():
+        user_id = row[3].strip()
+        
+        # G열(이메일, 인덱스 6)이 이미 채워져 있으면 건너뜁니다
+        if len(row) > 6 and row[6].strip() != "":
+            continue
+
+        print(f"[{row_num}행] ID {user_id} 데이터 추출 중...")
+        target_url = f"{base_url}{user_id}"
+        
+        try:
+            response = requests.get(target_url, headers=headers, cookies=cookies)
+            response.raise_for_status()
+            soup = BeautifulSoup(response.text, 'html.parser')
+            
+            # --- 제공된 HTML 구조 기반 데이터 추출 ---
+            
+            # G열: 이메일 (클래스 clsMailID인 td들 중 이메일 텍스트 찾기)
+            # HTML상 이메일은 input이 아니라 텍스트로 존재하므로 별도 처리
+            email = ""
+            email_label = soup.find('td', text='이메일')
+            if email_label:
+                email = email_label.find_next_sibling('td').text.strip()
+
+            # H열: 연락처 (id="mobile_phone_1")
+            phone = get_value(soup, 'input', 'id', 'mobile_phone_1')
+
+            # J열: 한글 주소 (name="property_address")
+            addr_kr = get_value(soup, 'input', 'name', 'property_address')
+
+            # K열: 영문 주소 (name="property_address_en")
+            addr_en = get_value(soup, 'input', 'name', 'property_address_en')
+
+            # L열: 한국어 상호명 (name="property_name")
+            biz_name_kr = get_value(soup, 'input', 'name', 'property_name')
+
+            # M열: 영문 상호명 (name="property_name_en")
+            biz_name_en = get_value(soup, 'input', 'name', 'property_name_en')
+
+            # N열: 한국어 호스트이름 (name="host_name")
+            host_name_kr = get_value(soup, 'input', 'name', 'host_name')
+
+            # O열: 영문 호스트이름 (name="host_name_en")
+            host_name_en = get_value(soup, 'input', 'name', 'host_name_en')
+
+            # W열: 외관민박업 등록번호 (name="legal_cert_num")
+            legal_num = get_value(soup, 'input', 'name', 'legal_cert_num')
+
+            # Y열: 사업자등록번호 (전달된 HTML에는 없으나 이전 요청에 따라 유지)
+            # 만약 name이 다를 경우 'business_id' 등으로 수정 필요
+            biz_num = get_value(soup, 'input', 'name', 'business_id')
+
+            # --- 업데이트 리스트 구성 ---
+            cells_to_update.append(gspread.Cell(row=row_num, col=7,  value=email))        # G
+            cells_to_update.append(gspread.Cell(row=row_num, col=8,  value=phone))        # H
+            cells_to_update.append(gspread.Cell(row=row_num, col=10, value=addr_kr))      # J
+            cells_to_update.append(gspread.Cell(row=row_num, col=11, value=addr_en))      # K
+            cells_to_update.append(gspread.Cell(row=row_num, col=12, value=biz_name_kr))  # L
+            cells_to_update.append(gspread.Cell(row=row_num, col=13, value=biz_name_en))  # M
+            cells_to_update.append(gspread.Cell(row=row_num, col=14, value=host_name_kr)) # N
+            cells_to_update.append(gspread.Cell(row=row_num, col=15, value=host_name_en)) # O
+            cells_to_update.append(gspread.Cell(row=row_num, col=23, value=legal_num))    # W
+            cells_to_update.append(gspread.Cell(row=row_num, col=25, value=biz_num))      # Y
+
+            print(f"  -> 완료: {biz_name_kr} / {host_name_kr}")
+            time.sleep(0.5) # 속도 조절
+
+        except Exception as e:
+            print(f"[{row_num}행] 오류 발생: {e}")
+            continue
+
+# ==========================================
+# 4. 스프레드시트 일괄 업데이트
+# ==========================================
+if cells_to_update:
+    print(f"\n총 {len(cells_to_update) // 10}개 행 업데이트 시작...")
+    sheet.update_cells(cells_to_update)
+    print("모든 데이터가 성공적으로 저장되었습니다.")
+else:
+    print("\n업데이트할 새 데이터가 없습니다.")
